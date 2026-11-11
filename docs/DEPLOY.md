@@ -16,9 +16,15 @@ cd /srv/portal
 
 # no npm install — zero dependencies by design
 cp .env.example .env
+node scripts/fill-secrets.js   # or: npm run secrets — generates the 3 hex keys
 chmod 600 .env
-$EDITOR .env    # fill all secrets; see SECURITY.md
+$EDITOR .env                   # set NODE_ENV=production, BASE_URL, admin credentials
 ```
+
+> In **development** you can skip all of that: the app auto-generates missing
+> or placeholder secrets on first boot and persists them to `.env` (mode 600).
+> In **production** it refuses to start until real secrets are set.
+> Secrets belong only in `.env` (gitignored) — never in source files.
 
 Minimum production `.env`:
 
@@ -26,9 +32,9 @@ Minimum production `.env`:
 NODE_ENV=production
 PORT=3000
 BASE_URL=https://portal.example.com
-SESSION_SECRET=<64 hex>
-LINK_SIGNING_KEY=<64 hex>
-ASSET_ENCRYPTION_KEY=<64 hex>
+SESSION_SECRET=<64 hex — from fill-secrets.js>
+LINK_SIGNING_KEY=<64 hex — from fill-secrets.js>
+ASSET_ENCRYPTION_KEY=<64 hex — from fill-secrets.js>
 BOOTSTRAP_ADMIN_EMAIL=cbo@yourcompany.com
 BOOTSTRAP_ADMIN_PASSWORD=<strong>
 DB_PATH=data/portal.db

@@ -12,6 +12,7 @@
     "start": "node src/server.js",
     "dev": "NODE_ENV=development node src/server.js",
     "seed": "node scripts/seed.js",
+    "secrets": "node scripts/fill-secrets.js",
     "simulate:payment": "node scripts/simulate-payment.js",
     "test": "node --test --test-concurrency=1 \"test/unit/*.test.js\" \"test/integration/*.test.js\"",
     "test:unit": "node --test --test-concurrency=1 \"test/unit/*.test.js\"",

@@ -50,10 +50,19 @@ client pays into virtual account
 
 ```bash
 # Requirements: Node.js ≥ 24 (node:sqlite), ffmpeg on PATH
-cp .env.example .env          # then edit secrets (see Security section)
+cp .env.example .env          # placeholders are fine in dev — see note below
 node scripts/seed.js --force  # demo data + demo logins (dev only)
 npm start                     # http://localhost:3000
 ```
+
+> **Secrets in development:** you do not need to fill `SESSION_SECRET`,
+> `LINK_SIGNING_KEY` or `ASSET_ENCRYPTION_KEY` for a local run. On first boot
+> the app detects missing/placeholder values, generates strong random
+> secrets, writes them into `.env` (mode 600), and prints what it did.
+> Never edit secrets into `src/lib/config.js` — that file is committed;
+> secrets live only in `.env` (gitignored). In **production** the app
+> refuses to start until real secrets are set. To pre-fill manually:
+> `npm run secrets` (or `node scripts/fill-secrets.js`).
 
 Demo logins (after seeding):
 

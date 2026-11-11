@@ -4,8 +4,11 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 
 const ROOT = path.resolve(__dirname, '..', '..');
+// ENV_FILE is an internal override (used by tests to avoid touching the real .env).
+const ENV_PATH = process.env.ENV_FILE || path.join(ROOT, '.env');
 
 const DEV_DEFAULTS = {
   SESSION_SECRET: 'dev_only_session_secret_do_not_use_in_production_0000000000000000',
@@ -16,9 +19,8 @@ const DEV_DEFAULTS = {
 
 function loadEnvFile() {
   // Lightweight .env parser (no dependency). Never overrides real env vars.
-  const envPath = path.join(ROOT, '.env');
-  if (!fs.existsSync(envPath)) return;
-  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  if (!fs.existsSync(ENV_PATH)) return;
+  const lines = fs.readFileSync(ENV_PATH, 'utf8').split(/\r?\n/);
   for (const raw of lines) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
@@ -49,13 +51,73 @@ function numEnv(name, fallback) {
   return n;
 }
 
-function hexKey(name, requiredLen, devDefault) {
-  const v = process.env[name];
+// Values from .env.example that mean "not filled in yet". Treating these as
+// unset (rather than invalid) lets a fresh clone boot in development; the
+// placeholders get replaced by generated secrets, or fail fast in production.
+const PLACEHOLDER_VALUES = new Set([
+  'change_me', 'change_me_64_hex_chars', 'change_me_or_leave_blank_if_unused',
+  'change_me_strong_password', 'placeholder', 'changeme',
+]);
+
+function isPlaceholder(v) {
+  return PLACEHOLDER_VALUES.has(String(v || '').trim().toLowerCase());
+}
+
+/** Set KEY=VALUE in ENV_PATH, replacing an existing KEY line (case-sensitive
+ *  exact key match). Atomic write; creates the file with mode 600 if absent. */
+function upsertEnvValue(key, value) {
+  const lines = fs.existsSync(ENV_PATH)
+    ? fs.readFileSync(ENV_PATH, 'utf8').split(/\r?\n/) : [];
+  const re = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`);
+  let replaced = false;
+  const out = lines.map((line) => {
+    if (re.test(line)) { replaced = true; return `${key}=${value}`; }
+    return line;
+  });
+  if (!replaced) out.push(`${key}=${value}`);
+  const tmp = `${ENV_PATH}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${out.filter((l, i, a) => !(l === '' && i === a.length - 1)).join('\n')}\n`,
+                   { mode: 0o600 });
+  fs.renameSync(tmp, ENV_PATH);
+  try { fs.chmodSync(ENV_PATH, 0o600); } catch { /* best effort on odd FS */ }
+}
+
+function hexKey(name, requiredLen, devDefault, { persistGenerated = false } = {}) {
+  const raw = process.env[name];
+  const v = raw === undefined ? undefined : String(raw).trim();
+
+  // Valid secret: correct length, pure hex → use it (lowercased).
   if (v && /^[0-9a-fA-F]+$/.test(v) && v.length === requiredLen) return v.toLowerCase();
-  if (v && v.length > 0) throw new Error(`config: ${name} must be ${requiredLen} hex chars`);
-  if (config.NODE_ENV === 'production') {
-    throw new Error(`config: ${name} is required in production`);
+
+  const generate = () => {
+    const gen = crypto.randomBytes(requiredLen / 2).toString('hex');
+    if (persistGenerated) {
+      try {
+        upsertEnvValue(name, gen);
+        console.warn(`[config] ${name}: invalid or missing — generated a secret and saved it to ${path.basename(ENV_PATH)} (dev only).`);
+      } catch {
+        console.warn(`[config] ${name}: invalid or missing — generated an in-memory secret (.env not writable).`);
+      }
+    }
+    return gen;
+  };
+
+  // Explicitly set but wrong (and not a placeholder) → dev: auto-fix; prod: refuse.
+  if (v && v.length > 0 && !isPlaceholder(v)) {
+    if (config.NODE_ENV === 'production') {
+      throw new Error(`config: ${name} must be exactly ${requiredLen} hex chars (got length ${v.length}). ` +
+        `Generate one with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`);
+    }
+    return generate();
   }
+
+  // Unset or placeholder → same policy.
+  if (config.NODE_ENV === 'production') {
+    throw new Error(`config: ${name} is required in production. Generate one with: ` +
+      `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`);
+  }
+  if (config.NODE_ENV !== 'test') return generate();
+  // Tests: deterministic default, no filesystem writes.
   return devDefault;
 }
 
@@ -76,7 +138,8 @@ const config = {
   ASSET_ENCRYPTION_KEY: null,
 
   BOOTSTRAP_ADMIN_EMAIL: process.env.BOOTSTRAP_ADMIN_EMAIL || 'admin@example.com',
-  BOOTSTRAP_ADMIN_PASSWORD: process.env.BOOTSTRAP_ADMIN_PASSWORD || DEV_DEFAULTS.BOOTSTRAP_ADMIN_PASSWORD,
+  // Validated below (placeholder-aware; auto-set in dev only on FIRST boot
+  // when the users table is still empty — see bootstrapAdmin in server.js).
 
   WEBHOOK_MAX_AGE_SECONDS: intEnv('WEBHOOK_MAX_AGE_SECONDS', 300),
 
@@ -102,9 +165,20 @@ const config = {
   isTest() { return this.NODE_ENV === 'test'; },
 };
 
-config.SESSION_SECRET = hexKey('SESSION_SECRET', 64, DEV_DEFAULTS.SESSION_SECRET);
-config.LINK_SIGNING_KEY = hexKey('LINK_SIGNING_KEY', 64, DEV_DEFAULTS.LINK_SIGNING_KEY);
-config.ASSET_ENCRYPTION_KEY = hexKey('ASSET_ENCRYPTION_KEY', 64, DEV_DEFAULTS.ASSET_ENCRYPTION_KEY);
+// ── Secret validation (placeholder-aware; dev auto-generates + persists) ────
+config.SESSION_SECRET = hexKey('SESSION_SECRET', 64, DEV_DEFAULTS.SESSION_SECRET, { persistGenerated: true });
+config.LINK_SIGNING_KEY = hexKey('LINK_SIGNING_KEY', 64, DEV_DEFAULTS.LINK_SIGNING_KEY, { persistGenerated: true });
+config.ASSET_ENCRYPTION_KEY = hexKey('ASSET_ENCRYPTION_KEY', 64, DEV_DEFAULTS.ASSET_ENCRYPTION_KEY, { persistGenerated: true });
+
+// Bootstrap admin password: placeholder/missing is fine in dev (dev default
+// is used and printed by the seed script); production demands a real one.
+{
+  const pw = process.env.BOOTSTRAP_ADMIN_PASSWORD;
+  if (config.NODE_ENV === 'production' && (!pw || isPlaceholder(pw))) {
+    throw new Error('config: BOOTSTRAP_ADMIN_PASSWORD must be set to a strong password in production');
+  }
+  config.BOOTSTRAP_ADMIN_PASSWORD = (pw && !isPlaceholder(pw)) ? pw : DEV_DEFAULTS.BOOTSTRAP_ADMIN_PASSWORD;
+}
 
 // Ensure dirs exist
 for (const d of [path.dirname(config.DB_PATH), config.UPLOAD_DIR, config.ASSET_DIR,

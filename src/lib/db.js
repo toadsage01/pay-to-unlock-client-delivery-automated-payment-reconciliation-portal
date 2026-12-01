@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const config = require('./config');
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -251,6 +251,85 @@ CREATE TABLE IF NOT EXISTS sessions (
   csrf_token TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+-- ── Review subsystem (Frame.io-alternative work system) ─────────────────────
+-- Model mirrors the public Frame.io V4 surfaces (see docs/FRAMEIO_DISSECTION.md):
+-- frames are integers; anchors normalized 0–1; annotations are JSON strings.
+CREATE TABLE IF NOT EXISTS review_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER REFERENCES clients(id),
+  project TEXT NOT NULL DEFAULT 'default',
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL CHECK (size > 0),
+  fps REAL NOT NULL DEFAULT 30,
+  mime TEXT NOT NULL DEFAULT 'video/mp4',
+  -- explicit upload lifecycle: created → uploaded → ready (mirrors Frame.io
+  -- created → uploaded → transcoded/ready; 'error' for failed ingests)
+  status TEXT NOT NULL DEFAULT 'created' CHECK (status IN ('created','uploaded','ready','error')),
+  -- version stack slot on a logical asset (Frame.io version stacking)
+  version_group TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  approval TEXT NOT NULL DEFAULT 'pending' CHECK (approval IN ('pending','approved','changes_requested')),
+  approval_note TEXT,
+  approver_id INTEGER REFERENCES users(id),
+  approved_at TEXT,
+  storage_path TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_files_client ON review_files(client_id, status);
+
+-- Review links are first-class resources with per-share toggles, passphrase,
+-- expiry and version-stack visibility (Frame.io Shares semantics).
+CREATE TABLE IF NOT EXISTS review_shares (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id INTEGER NOT NULL REFERENCES review_files(id),
+  creator_user_id INTEGER REFERENCES users(id),
+  slug TEXT NOT NULL UNIQUE,
+  passphrase_hash TEXT,            -- sha256 hex; NULL = no passphrase
+  commenting_enabled INTEGER NOT NULL DEFAULT 1,
+  downloading_enabled INTEGER NOT NULL DEFAULT 1,
+  watermark INTEGER NOT NULL DEFAULT 0,
+  show_all_versions INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  expires_at TEXT NOT NULL,
+  view_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+-- Comments are frame-denominated integers (client computes frames from the
+-- asset fps; timecode strings are an input convenience only).
+CREATE TABLE IF NOT EXISTS review_comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id INTEGER NOT NULL REFERENCES review_files(id),
+  share_id INTEGER REFERENCES review_shares(id),
+  user_id INTEGER REFERENCES users(id),       -- internal commenter
+  text TEXT NOT NULL,
+  timestamp INTEGER NOT NULL,                  -- frame number (NOT seconds)
+  duration INTEGER NOT NULL DEFAULT 0,         -- frames; >0 = range comment
+  anchor_x REAL NOT NULL DEFAULT 0.5,
+  anchor_y REAL NOT NULL DEFAULT 0.5,
+  annotation TEXT,                            -- stringified JSON geometry
+  author_name TEXT,                            -- reviewer name on share links
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved')),
+  completer_id INTEGER REFERENCES users(id),
+  completed_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_comments_file ON review_comments(file_id, status);
+
+-- Viewer activity evidence for share links (Frame.io share.viewed et al.).
+CREATE TABLE IF NOT EXISTS review_view_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id INTEGER NOT NULL REFERENCES review_files(id),
+  share_id INTEGER REFERENCES review_shares(id),
+  event TEXT NOT NULL CHECK (event IN ('viewed','commented','approved','requested_changes')),
+  viewer_name TEXT,
+  ip TEXT,
+  user_agent TEXT,
+  created_at TEXT NOT NULL
+);
 `;
 
 class DB {

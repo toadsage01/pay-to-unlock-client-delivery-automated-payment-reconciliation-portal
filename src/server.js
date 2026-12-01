@@ -110,6 +110,23 @@ router.post('/portal/deliverables/:id/download', portal.requireClient, portal.do
 // Token download (public, HMAC-authed)
 router.get('/download/:token', portal.tokenDownload);
 
+// ── Review work system (Frame.io-alternative learning build) ────────────────
+const reviewRoutes = require('./routes/review');
+router.get('/review-files', reviewRoutes.requireStaff, reviewRoutes.filesPage);
+router.get('/review-files/:id', reviewRoutes.requireStaff, reviewRoutes.fileDetail);
+router.post('/review-files', reviewRoutes.requireStaff, reviewRoutes.createFileAction);
+router.post('/review-files/:id/uploaded', reviewRoutes.requireStaff, reviewRoutes.markUploadedAction);
+router.post('/review-files/:id/ready', reviewRoutes.requireStaff, reviewRoutes.markReadyAction);
+router.post('/review-files/:id/approval', reviewRoutes.requireStaff, reviewRoutes.approvalAction);
+router.post('/review-files/:id/comments/:commentId/resolve', reviewRoutes.requireStaff, reviewRoutes.resolveCommentAction);
+router.post('/review-files/:id/shares', reviewRoutes.requireStaff, reviewRoutes.createShareAction);
+router.post('/review-files/:id/shares/:shareId/revoke', reviewRoutes.requireStaff, reviewRoutes.revokeShareAction);
+// Public share-link pages + media (HMAC-signed, short TTL)
+router.get('/r/:slug', reviewRoutes.sharePage);
+router.post('/r/:slug/pass', reviewRoutes.sharePassAction);
+router.post('/r/:slug/comments', reviewRoutes.postShareComment);
+router.get('/media/:token', reviewRoutes.serveMedia);
+
 // Static
 router.get('/css/app.css', serveStatic);
 router.get('/js/app.js', serveStatic);

@@ -143,7 +143,49 @@ function findSubsetSum(items, target, tolerance = 0) {
   return best;
 }
 
+// ── Dates from provider exports ─────────────────────────────────────────────
+
+const MONTHS = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+
+/**
+ * Normalise the date formats seen in dashboard exports to YYYY-MM-DD:
+ * ISO (with or without time), "16-Dec-2026", "16 Dec 2026", "Dec 16, 2026",
+ * and numeric d/m/y. Numeric dates are read day-first (en-IN, which is what
+ * Skydo/Infinity use) unless that's impossible (e.g. 12/25/2026).
+ * Returns null when it can't be read unambiguously as a real date.
+ */
+function normaliseDate(input) {
+  const s = String(input ?? '').trim();
+  if (!s) return null;
+  const valid = (y, m, d) => {
+    if (!(y >= 1990 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCMonth() !== m - 1) return null; // 31 Feb etc.
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  };
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/.exec(s);
+  if (m) return valid(+m[1], +m[2], +m[3]);
+  const mon = (w) => MONTHS[w.slice(0, 3).toUpperCase()];
+  m = /^(\d{1,2})[-\s/.]([A-Za-z]{3,9})\.?[-\s/.,]+(\d{4})(?:\s.*)?$/.exec(s);
+  if (m && mon(m[2])) return valid(+m[3], mon(m[2]), +m[1]);
+  m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})(?:\s.*)?$/.exec(s);
+  if (m && mon(m[1])) return valid(+m[3], mon(m[1]), +m[2]);
+  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:\s.*)?$/.exec(s);
+  if (m) {
+    const a = +m[1], b = +m[2], y = +m[3];
+    if (a > 12 || b <= 12) return valid(y, b, a);   // day-first
+    return valid(y, a, b);                          // only month-first fits
+  }
+  return null;
+}
+
+/** "$4,500.00", "USD 4,500.00", "4 500.00" → "4500.00" (leaves sign). */
+function cleanAmountText(s) {
+  return String(s ?? '').replace(/[^\d.,-]/g, '').replace(/,/g, '');
+}
+
 module.exports = {
+  normaliseDate, cleanAmountText,
   CURRENCIES, isValidCurrency, toMinor, fmtMoney,
   randomId, newInvoiceNo, nowIso, nowMs,
   esc, normaliseRef, levenshtein, nameSimilarity, safeEqual, findSubsetSum,

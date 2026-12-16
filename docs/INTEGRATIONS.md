@@ -27,7 +27,15 @@ for implementation decisions.
   coverage for India merchants is **unconfirmed** → action: email
   support@infinityapp.in. Until confirmed: dashboard "Export transactions" CSV.
 
-## ClickUp — release automation mechanism (phase 1)
+## ClickUp — release automation mechanism (phase 1) — **built in v1.1**
+
+> Implemented in `src/integrations/clickup.js` + `src/lib/release.js` per the
+> notes below (no-Bearer token, location find-or-create, `text/md` messages,
+> signed link as markdown, task-comment fallback, shadow mode). Tested against
+> a local fake of these endpoints; **not yet exercised against the real
+> workspace** — the first shadow-mode run with a real token is that check.
+> Response bodies are parsed defensively (`data.id` or `id`) because the v3
+> reference doesn't document them.
 
 - **v3 Chat API is public but experimental** ("subject to change at any
   time"). Auth: personal token `pk_...` in `Authorization` header **without**
@@ -100,6 +108,7 @@ for implementation decisions.
 ## Open questions (none block phase 1)
 
 1. Infinity receive-side webhook/API access? (support email pending)
-2. Agency's actual ClickUp plan tier + guest setup?
+2. Agency's actual ClickUp plan tier + guest setup? (Decides chat vs
+   task-comment destination per client; both are supported.)
 3. Refrens API enablement + API fee schedule?
 4. Filestage/Krock exact pricing (pages blocked); Vimeo pricing mid-migration.

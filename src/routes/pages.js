@@ -29,11 +29,20 @@ function requirePerm(perm) {
 
 function dashboard(req, res) {
   const db = getDb();
+  // Receivables are kept per currency: summing USD + EUR + GBP minor units
+  // into one number (and labelling it INR) was meaningless.
+  const perCcy = (where) => {
+    const rows = db.prepare(`SELECT currency, COUNT(*) c, SUM(amount_due - amount_settled) v
+      FROM invoices WHERE ${where} GROUP BY currency ORDER BY SUM(amount_due - amount_settled) DESC`).all();
+    return { c: rows.reduce((a, r) => a + r.c, 0), rows };
+  };
+  const ccyLines = (x) => (x.rows.length
+    ? x.rows.map((r) => `<div>${fmtMoney(r.v, r.currency)}</div>`).join('') : fmtMoney(0, 'INR'));
   const kpis = {
-    openInvoices: db.prepare(`SELECT COUNT(*) c, COALESCE(SUM(amount_due - amount_settled),0) v
-      FROM invoices WHERE status IN ('sent','partially_paid')`).get(),
-    overdue: db.prepare(`SELECT COUNT(*) c, COALESCE(SUM(amount_due - amount_settled),0) v
-      FROM invoices WHERE status IN ('sent','partially_paid') AND due_date < date('now')`).get(),
+    openInvoices: perCcy(`status IN ('sent','partially_paid')`),
+    overdue: perCcy(`status IN ('sent','partially_paid') AND due_date < date('now')`),
+    releaseAttention: db.prepare(`SELECT COUNT(*) c FROM releases WHERE status IN ('blocked','dead','failed')`).get(),
+    released30: db.prepare(`SELECT COUNT(*) c FROM releases WHERE status = 'sent' AND sent_at > datetime('now','-30 days')`).get(),
     reviewQueue: db.prepare(`SELECT COUNT(*) c FROM payments WHERE status = 'review'`).get(),
     unmatched: db.prepare(`SELECT COUNT(*) c FROM payments WHERE status = 'orphan'`).get(),
     unlocked30: db.prepare(`SELECT COUNT(*) c FROM unlocks WHERE unlocked_at > datetime('now','-30 days')`).get(),
@@ -66,10 +75,10 @@ function dashboard(req, res) {
 <h1>Finance dashboard</h1>
 <div class="kpi-grid">
   <div class="kpi"><div class="kpi-label">Open receivables</div>
-    <div class="kpi-value">${fmtMoney(kpis.openInvoices.v, 'INR')}</div>
+    <div class="kpi-value kpi-multi">${ccyLines(kpis.openInvoices)}</div>
     <div class="kpi-sub">${kpis.openInvoices.c} invoices</div></div>
   <div class="kpi ${kpis.overdue.c > 0 ? 'kpi-warn' : ''}"><div class="kpi-label">Overdue</div>
-    <div class="kpi-value">${fmtMoney(kpis.overdue.v, 'INR')}</div>
+    <div class="kpi-value kpi-multi">${ccyLines(kpis.overdue)}</div>
     <div class="kpi-sub">${kpis.overdue.c} invoices</div></div>
   <div class="kpi"><div class="kpi-label">Collected (30d, INR settled)</div>
     <div class="kpi-value">${fmtMoney(kpis.collected30.v, 'INR')}</div>
@@ -85,8 +94,16 @@ function dashboard(req, res) {
     <div class="kpi-sub">vs ${kpis.human30.c} manual</div></div>
   <div class="kpi kpi-good"><div class="kpi-label">Deliverables unlocked (30d)</div>
     <div class="kpi-value">${kpis.unlocked30.c}</div>
-    <div class="kpi-sub">pay-to-unlock</div></div>
+    <div class="kpi-sub">${kpis.released30.c} release(s) sent to clients</div></div>
+  <a class="kpi kpi-link ${kpis.releaseAttention.c > 0 ? 'kpi-warn' : ''}" href="/releases"><div class="kpi-label">Releases needing attention</div>
+    <div class="kpi-value">${kpis.releaseAttention.c}</div>
+    <div class="kpi-sub">blocked / failed / dead</div></a>
 </div>
+${can(req.user, 'digest.post') ? `
+<form method="post" action="/digest/post" class="inline-form" style="margin-bottom:1rem">
+  <input type="hidden" name="_csrf" value="${esc(req.session.csrf_token)}">
+  <button class="btn btn-sm" type="submit">Post today's finance digest</button>
+</form>` : ''}
 
 <div class="grid-2">
   <section class="card">
@@ -104,7 +121,8 @@ function dashboard(req, res) {
     </table>
   </section>
 </div>`;
-  res.html(page({ title: 'Dashboard', user: withCsrf(req), body, activeNav: 'dashboard' }));
+  res.html(page({ title: 'Dashboard', user: withCsrf(req), body, activeNav: 'dashboard',
+    flash: require('./flash').flashFromQuery(req.query) }));
 }
 
 function statusBadge(s) {
@@ -203,7 +221,7 @@ function invoiceDetail(req, res) {
   <section class="card">
     <h2>Details</h2>
     <dl class="kv">
-      <dt>Client</dt><dd>${esc(inv.client_name)}</dd>
+      <dt>Client</dt><dd><a href="/clients/${inv.client_id}">${esc(inv.client_name)}</a></dd>
       <dt>Amount due</dt><dd>${fmtMoney(inv.amount_due, inv.currency)}</dd>
       <dt>Settled</dt><dd>${fmtMoney(inv.amount_settled, inv.currency)}</dd>
       <dt>Outstanding</dt><dd><strong>${fmtMoney(inv.amount_due - inv.amount_settled, inv.currency)}</strong></dd>
@@ -214,8 +232,7 @@ function invoiceDetail(req, res) {
     </dl>
     ${can(req.user, 'deliverable.upload') ? `
     <h3>Attach deliverable</h3>
-    <form method="post" action="/invoices/${inv.id}/deliverables" enctype="multipart/form-data" class="stack">
-      <input type="hidden" name="_csrf" value="${esc(req.session.csrf_token)}">
+    <form method="post" action="/invoices/${inv.id}/deliverables?_csrf=${encodeURIComponent(req.session.csrf_token)}" enctype="multipart/form-data" class="stack">
       <label>Title <input type="text" name="title" required placeholder="Final cut — Brand film v3"></label>
       <label>Video file <input type="file" name="file" accept="video/*" required></label>
       <button class="btn btn-primary" type="submit">Upload & watermark preview</button>
@@ -232,6 +249,7 @@ function invoiceDetail(req, res) {
       <thead><tr><th>Payment</th><th class="num">Amount</th><th>Mode</th><th>When</th></tr></thead>
       <tbody>${allocRows || '<tr><td colspan="4" class="muted">None</td></tr>'}</tbody>
     </table>
+    ${require('./releases').invoiceSection(req, inv)}
     <h2>History</h2>
     <table class="table">
       <thead><tr><th>When</th><th>Actor</th><th>Action</th></tr></thead>
@@ -239,7 +257,8 @@ function invoiceDetail(req, res) {
     </table>
   </section>
 </div>`;
-  res.html(page({ title: inv.invoice_no, user: withCsrf(req), body, activeNav: 'invoices' }));
+  res.html(page({ title: inv.invoice_no, user: withCsrf(req), body, activeNav: 'invoices',
+    flash: require('./flash').flashFromQuery(req.query) }));
 }
 
 // ── Payments ──────────────────────────────────────────────────────────────────
@@ -265,7 +284,7 @@ function paymentsPage(req, res) {
   const body = `
 <h1>Payments</h1>
 <div class="toolbar">${filters}
-  ${can(req.user, 'payment.import') ? '<a class="btn" href="/payments/import">Import CSV</a>' : ''}
+  ${can(req.user, 'payment.import') ? '<a class="btn" href="/payments/import">Import export (.xlsx / .csv)</a>' : ''}
   ${can(req.user, 'payment.manual') ? '<a class="btn" href="/payments/manual">Manual entry</a>' : ''}
   ${can(req.user, 'recon.run') ? `<form method="post" action="/recon/run" class="inline-form">
       <input type="hidden" name="_csrf" value="${esc(req.session.csrf_token)}">
@@ -416,18 +435,23 @@ function clientsPage(req, res) {
   const db = getDb();
   const rows = db.prepare(`
     SELECT c.*,
+      (SELECT COUNT(*) FROM virtual_accounts va WHERE va.client_id = c.id AND va.status = 'active') AS va_count,
+      (SELECT CASE WHEN rs.enabled = 0 THEN 'off' ELSE rs.destination END FROM release_settings rs WHERE rs.client_id = c.id) AS release_dest,
       (SELECT COUNT(*) FROM invoices i WHERE i.client_id = c.id AND i.status IN ('sent','partially_paid')) AS open_invoices,
       (SELECT COALESCE(SUM(i.amount_due - i.amount_settled),0) FROM invoices i
-        WHERE i.client_id = c.id AND i.status IN ('sent','partially_paid')) AS open_value
+        WHERE i.client_id = c.id AND i.status IN ('sent','partially_paid') AND i.currency = c.billing_currency) AS open_value
     FROM clients c ORDER BY c.name`).all();
   const trs = rows.map((c) => `
     <tr>
-      <td>${esc(c.name)}</td>
+      <td><a href="/clients/${c.id}">${esc(c.name)}</a></td>
       <td>${esc(c.company || '—')}</td>
       <td>${esc(c.country || '—')}</td>
       <td>${esc(c.billing_currency)}</td>
       <td class="num">${c.open_invoices}</td>
       <td class="num">${fmtMoney(c.open_value, c.billing_currency)}</td>
+      <td class="num">${c.va_count || '<span class="badge badge-warn">0</span>'}</td>
+      <td>${c.release_dest ? esc(c.release_dest === 'task_comment' ? 'task comment' : c.release_dest)
+        : '<span class="badge badge-warn">not set</span>'}</td>
     </tr>`).join('');
   const canCreate = can(req.user, 'client.create');
   const body = `
@@ -453,8 +477,9 @@ ${canCreate ? `
 </section>` : ''}
 <div class="card">
 <table class="table">
-  <thead><tr><th>Name</th><th>Company</th><th>Country</th><th>CCY</th><th class="num">Open inv.</th><th class="num">Open value</th></tr></thead>
-  <tbody>${trs || '<tr><td colspan="6" class="muted">No clients yet</td></tr>'}</tbody>
+  <thead><tr><th>Name</th><th>Company</th><th>Country</th><th>CCY</th><th class="num">Open inv.</th><th class="num">Open value</th>
+    <th class="num">Accounts</th><th>ClickUp release</th></tr></thead>
+  <tbody>${trs || '<tr><td colspan="8" class="muted">No clients yet</td></tr>'}</tbody>
 </table>
 </div>`;
   res.html(page({ title: 'Clients', user: withCsrf(req), body, activeNav: 'clients' }));
@@ -492,6 +517,19 @@ function auditPage(req, res) {
   res.html(page({ title: 'Audit log', user: withCsrf(req), body, activeNav: 'audit' }));
 }
 
+// Staff preview of the watermarked file (the invoice page's Preview button).
+function streamStaffPreview(req, res) {
+  if (!can(req.user, 'deliverable.read')) {
+    return res.status(403).html(page({ title: 'Forbidden', user: withCsrf(req), body: '<h1>403</h1>' }));
+  }
+  const d = getDb().prepare('SELECT * FROM deliverables WHERE id = ?').get(req.params.id);
+  if (!d || !d.preview_path) return res.status(404).json({ error: 'not found' });
+  const ext = require('node:path').extname(d.preview_path).toLowerCase();
+  const type = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4' }[ext]
+    || 'application/octet-stream';
+  res.streamFile(d.preview_path, { contentType: type, range: req.headers.range });
+}
+
 // helper: attach csrf to user object for layout
 function withCsrf(req) {
   if (!req.user) return null;
@@ -500,5 +538,5 @@ function withCsrf(req) {
 
 module.exports = {
   requireStaff, requirePerm, dashboard, invoicesPage, invoiceDetail,
-  paymentsPage, paymentDetail, reviewQueuePage, clientsPage, auditPage, withCsrf,
+  paymentsPage, paymentDetail, reviewQueuePage, clientsPage, auditPage, withCsrf, streamStaffPreview,
 };

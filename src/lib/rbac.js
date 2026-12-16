@@ -12,6 +12,7 @@ const PERMISSIONS = {
     'payment.refund', 'recon.run', 'recon.review', 'recon.override',
     'deliverable.read', 'deliverable.upload', 'deliverable.edit', 'deliverable.unlock',
     'asset.link', 'report.read', 'audit.read', 'fira.read',
+    'release.read', 'release.manage', 'digest.post',
   ],
   cbo: [
     'invoice.read', 'invoice.create', 'invoice.edit',
@@ -20,10 +21,11 @@ const PERMISSIONS = {
     'recon.run', 'recon.review', 'recon.override',
     'deliverable.read', 'deliverable.upload', 'deliverable.edit', 'deliverable.unlock',
     'report.read', 'audit.read', 'fira.read',
+    'release.read', 'release.manage',
   ],
   viewer: [
     'invoice.read', 'client.read', 'payment.read',
-    'deliverable.read', 'report.read',
+    'deliverable.read', 'report.read', 'release.read',
   ],
   client: [
     'portal.view', 'invoice.read.own', 'deliverable.read.own', 'asset.link.own',

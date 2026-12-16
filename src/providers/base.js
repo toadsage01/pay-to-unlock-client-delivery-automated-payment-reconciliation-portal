@@ -87,16 +87,36 @@ function parseCsv(text) {
   return rows;
 }
 
-/** Header-row mapper: returns rows as objects keyed by normalised headers. */
-function csvRowsAsObjects(text) {
-  const rows = parseCsv(text);
+const normHeader = (h) => String(h ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+const AMOUNT_HEADERS = new Set(['amount', 'credit_amount', 'received_amount', 'amount_received', 'gross_amount']);
+const CONTEXT_HEADERS = new Set(['currency', 'ccy', 'date', 'payment_date', 'value_date', 'credit_date',
+  'transaction_date', 'payer_name', 'sender_name', 'remitter_name', 'customer_name']);
+
+/**
+ * Rows (string[][]) → objects keyed by normalised headers. Dashboard exports
+ * often put a title, account details or a date range above the real header,
+ * so the header is the first row (within the first 20) that has an amount
+ * column plus a currency/date/payer column; row 0 otherwise. Each object
+ * carries __row, its 1-based line number in the source file, for errors.
+ */
+function tableRowsAsObjects(rows) {
   if (!rows.length) return [];
-  const headers = rows[0].map((h) => h.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
-  return rows.slice(1).map((r) => {
-    const o = {};
-    headers.forEach((h, i) => { o[h] = (r[i] ?? '').trim(); });
+  let headerIdx = 0;
+  for (let i = 0; i < Math.min(rows.length, 20); i++) {
+    const hs = rows[i].map(normHeader);
+    if (hs.some((h) => AMOUNT_HEADERS.has(h)) && hs.some((h) => CONTEXT_HEADERS.has(h))) { headerIdx = i; break; }
+  }
+  const headers = rows[headerIdx].map(normHeader);
+  return rows.slice(headerIdx + 1).map((r, i) => {
+    const o = { __row: headerIdx + i + 2 };
+    headers.forEach((h, j) => { if (h && !(h in o && o[h])) o[h] = String(r[j] ?? '').trim(); });
     return o;
   });
 }
 
-module.exports = { verifyStandardWebhook, recordWebhookEvent, parseCsv, csvRowsAsObjects };
+/** Header-row mapper for CSV text (see tableRowsAsObjects). */
+function csvRowsAsObjects(text) {
+  return tableRowsAsObjects(parseCsv(text));
+}
+
+module.exports = { verifyStandardWebhook, recordWebhookEvent, parseCsv, csvRowsAsObjects, tableRowsAsObjects };

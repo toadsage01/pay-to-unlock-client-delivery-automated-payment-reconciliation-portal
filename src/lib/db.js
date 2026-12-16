@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const config = require('./config');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -320,6 +320,65 @@ CREATE TABLE IF NOT EXISTS review_comments (
 CREATE INDEX IF NOT EXISTS idx_review_comments_file ON review_comments(file_id, status);
 
 -- Viewer activity evidence for share links (Frame.io share.viewed et al.).
+-- ── Client release automation (v3) ──────────────────────────────────────────
+-- Where a client's final files get announced once their deliverables unlock.
+-- destination 'chat' → ClickUp Chat channel (cached channel_id, or resolved
+-- from the Space/Folder/List location); 'task_comment' → v2 task comment
+-- (fallback for plans/workspaces where Chat isn't used).
+CREATE TABLE IF NOT EXISTS release_settings (
+  client_id INTEGER PRIMARY KEY REFERENCES clients(id),
+  destination TEXT NOT NULL DEFAULT 'chat' CHECK (destination IN ('chat','task_comment')),
+  location_type TEXT CHECK (location_type IN ('space','folder','list')),
+  location_id TEXT,
+  channel_id TEXT,
+  task_id TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  link_ttl_hours INTEGER CHECK (link_ttl_hours IS NULL OR link_ttl_hours BETWEEN 1 AND 2160),
+  updated_by_user_id INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- Transactional outbox: a row is written in the SAME transaction that
+-- unlocks deliverables, so a release can never be lost (crash after unlock)
+-- or sent for an unlock that rolled back. The dispatcher delivers it later.
+CREATE TABLE IF NOT EXISTS releases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+  client_id INTEGER NOT NULL REFERENCES clients(id),
+  trigger TEXT NOT NULL CHECK (trigger IN ('auto','manual','resend')),
+  reason TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN
+    ('pending','sending','sent','shadowed','blocked','failed','dead','cancelled','skipped')),
+  mode TEXT CHECK (mode IN ('live','shadow')),
+  destination TEXT CHECK (destination IN ('chat','task_comment','shadow_chat','log_only')),
+  target_id TEXT,                 -- channel id / task id actually posted to
+  external_id TEXT,               -- ClickUp message/comment id
+  message_preview TEXT,           -- what was (or would be) posted, links REDACTED
+  link_expires_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  last_error TEXT,
+  created_by_user_id INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  sent_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_releases_due ON releases(status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_releases_invoice ON releases(invoice_id);
+-- At most one open release per invoice: later unlocks fold into it.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_releases_open ON releases(invoice_id)
+  WHERE status IN ('pending','sending','failed','blocked');
+
+CREATE TABLE IF NOT EXISTS release_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  release_id INTEGER NOT NULL REFERENCES releases(id),
+  deliverable_id INTEGER NOT NULL REFERENCES deliverables(id),
+  asset_link_id INTEGER REFERENCES asset_links(id),   -- NULL when nothing was minted (log-only shadow)
+  created_at TEXT NOT NULL,
+  UNIQUE (release_id, deliverable_id)
+);
+
 CREATE TABLE IF NOT EXISTS review_view_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   file_id INTEGER NOT NULL REFERENCES review_files(id),

@@ -102,10 +102,9 @@ async function ingestDeliverable({ invoiceId, title, kind = 'video', tmpPath, or
   if (kind === 'video') {
     previewPath = path.join(wmDir, `${id}_preview.mp4`);
     await watermarkVideo(cleanPath, previewPath);
-  } else {
-    // non-video: preview is the clean file for now (documented limitation)
-    previewPath = cleanPath;
   }
+  // Non-video files get no preview: serving the clean file as a "preview"
+  // would hand it to the client before payment.
 
   const duration = kind === 'video' ? await probeDuration(cleanPath) : null;
   const sha = await fileSha256(cleanPath);
@@ -141,12 +140,12 @@ function createAssetLink(deliverableId, { ttlSeconds = config.ASSET_LINK_TTL_SEC
   const token = `${deliverableId}.${exp}.${rnd}`;
   const sig = hmacSha256Hex(KEYS.link, token);
   const fullToken = `${token}.${sig}`;
-  db.prepare(`INSERT INTO asset_links (deliverable_id, token_hash, issued_at, expires_at,
+  const r = db.prepare(`INSERT INTO asset_links (deliverable_id, token_hash, issued_at, expires_at,
               max_downloads, download_count, revoked, issued_by_user_id)
               VALUES (?,?,?,?,?,0,0,?)`)
     .run(deliverableId, crypto.createHash('sha256').update(fullToken).digest('hex'),
-         new Date(now).toISOString(), new Date(exp).toISOString(), maxDownloads, userId);
-  return { token: fullToken, expiresAt: new Date(exp).toISOString() };
+         new Date(now).toISOString(), new Date(exp).toISOString(), maxDownloads || null, userId);
+  return { token: fullToken, expiresAt: new Date(exp).toISOString(), linkId: Number(r.lastInsertRowid) };
 }
 
 /** Verify a signed link token. Returns { ok, deliverable } or { ok:false, reason }. */

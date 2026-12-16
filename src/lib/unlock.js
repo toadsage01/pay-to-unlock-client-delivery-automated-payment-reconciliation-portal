@@ -9,6 +9,8 @@ const { getDb } = require('./db');
 const { nowIso } = require('./util');
 const { audit } = require('./audit');
 const log = require('./logger');
+// Lazy: release.js → assets.js → … keeps unlock.js loadable on its own.
+const release = () => require('./release');
 
 /**
  * Unlock all deliverables for a paid invoice (idempotent).
@@ -35,6 +37,11 @@ function deliverUnlock(invoiceId, { reason = 'invoice_paid', auto = true, userId
             before: { status: 'locked' }, after: { status: 'unlocked', reason } });
     log.info('deliverable unlocked', { deliverableId: d.id, invoiceId, reason, auto });
   }
+  // Outbox row in the caller's transaction (applyMatch runs inside one), so
+  // the client announcement commits or rolls back together with the unlock.
+  if (newlyUnlocked.length) {
+    release().enqueueRelease(invoiceId, { trigger: auto ? 'auto' : 'manual', reason, userId });
+  }
   return newlyUnlocked;
 }
 
@@ -47,18 +54,22 @@ function invoiceClientId(invoiceId) {
 /** Manual unlock by an authorised user (with reason; audited). */
 function manualUnlock(deliverableId, { userId, reason, actorLabel }) {
   const db = getDb();
-  const d = db.prepare('SELECT * FROM deliverables WHERE id = ?').get(deliverableId);
-  if (!d) throw new Error('deliverable not found');
-  if (d.status === 'unlocked') return { ok: true, already: true };
-  const now = nowIso();
-  db.prepare(`UPDATE deliverables SET status = 'unlocked', updated_at = ? WHERE id = ?`).run(now, deliverableId);
-  db.prepare(`INSERT INTO unlocks (deliverable_id, invoice_id, client_id, unlocked_by,
-              unlocked_by_user_id, reason, unlocked_at) VALUES (?,?,?,?,?,?,?)`)
-    .run(d.id, d.invoice_id, invoiceClientId(d.invoice_id), 'human', userId, reason || 'manual', now);
-  audit({ actorType: 'user', actorId: userId, actorLabel: actorLabel || `user:${userId}`,
-          action: 'deliverable.manual_unlock', entityType: 'deliverable', entityId: deliverableId,
-          before: { status: 'locked' }, after: { status: 'unlocked', reason } });
-  return { ok: true };
+  return db.tx(() => {
+    const d = db.prepare('SELECT * FROM deliverables WHERE id = ?').get(deliverableId);
+    if (!d) throw new Error('deliverable not found');
+    if (d.status === 'unlocked') return { ok: true, already: true };
+    const now = nowIso();
+    db.prepare(`UPDATE deliverables SET status = 'unlocked', updated_at = ? WHERE id = ?`).run(now, deliverableId);
+    db.prepare(`INSERT INTO unlocks (deliverable_id, invoice_id, client_id, unlocked_by,
+                unlocked_by_user_id, reason, unlocked_at) VALUES (?,?,?,?,?,?,?)`)
+      .run(d.id, d.invoice_id, invoiceClientId(d.invoice_id), 'human', userId, reason || 'manual', now);
+    audit({ actorType: 'user', actorId: userId, actorLabel: actorLabel || `user:${userId}`,
+            action: 'deliverable.manual_unlock', entityType: 'deliverable', entityId: deliverableId,
+            before: { status: 'locked' }, after: { status: 'unlocked', reason } });
+    // A manual unlock is a deliberate release decision: announce it too.
+    release().enqueueRelease(d.invoice_id, { trigger: 'manual', reason: reason || 'manual', userId });
+    return { ok: true };
+  });
 }
 
 /** Re-lock (e.g. payment reversed) — also revokes links. */
@@ -73,6 +84,7 @@ function relock(invoiceId, { userId = null, reason } = {}) {
             entityType: 'deliverable', entityId: d.id,
             before: { status: 'unlocked' }, after: { status: 'locked', reason } });
   }
+  release().cancelOpenReleases(invoiceId, { reason: reason || 'deliverables relocked', userId });
   return dels.length;
 }
 

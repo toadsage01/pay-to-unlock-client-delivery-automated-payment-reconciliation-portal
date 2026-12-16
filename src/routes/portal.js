@@ -84,10 +84,11 @@ function portalInvoice(req, res) {
     return `
     <div class="card portal-card">
       <div class="portal-card-head"><h3>${esc(d.title)}</h3><span class="badge badge-neutral">Locked — payment pending</span></div>
+      ${d.kind === 'video' && d.preview_path && d.preview_path !== d.clean_path ? `
       <video controls preload="metadata" width="100%">
         <source src="/portal/deliverables/${d.id}/preview" type="video/mp4">
-      </video>
-      <p class="muted small">This is a watermarked preview. The clean master unlocks automatically once payment for
+      </video>` : '<p class="muted">No preview for this file type.</p>'}
+      <p class="muted small">${d.kind === 'video' ? 'This is a watermarked preview. ' : ''}The clean master unlocks automatically once payment for
       ${esc(inv.invoice_no)} is confirmed.</p>
     </div>`;
   }).join('');
@@ -108,7 +109,11 @@ function streamPreview(req, res) {
     JOIN invoices i ON i.id = d.invoice_id WHERE d.id = ? AND i.client_id = ?`)
     .get(req.params.id, req.user.client_id);
   if (!d) return res.status(404).json({ error: 'not found' });
-  if (!d.preview_path) return res.status(404).json({ error: 'no preview' });
+  // Rows ingested before v2 stored the clean file as the preview of
+  // non-video deliverables; never stream that while locked.
+  if (!d.preview_path || (d.preview_path === d.clean_path && d.status !== 'unlocked')) {
+    return res.status(404).json({ error: 'no preview' });
+  }
   res.streamFile(d.preview_path, {
     contentType: mimeFor(d.preview_path),
     range: req.headers.range,

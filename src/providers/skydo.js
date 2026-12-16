@@ -11,9 +11,9 @@
 //   B) dashboard CSV export — Finance > Imports
 // The payload below mirrors the fields visible in Skydo's payment view.
 
-const { verifyStandardWebhook, recordWebhookEvent, csvRowsAsObjects } = require('./base');
+const { verifyStandardWebhook, recordWebhookEvent, parseCsv, tableRowsAsObjects } = require('./base');
 const { getDb } = require('../lib/db');
-const { toMinor, isValidCurrency, nowIso } = require('../lib/util');
+const { toMinor, isValidCurrency, nowIso, normaliseDate, cleanAmountText } = require('../lib/util');
 const config = require('../lib/config');
 const log = require('../lib/logger');
 const { audit } = require('../lib/audit');
@@ -49,8 +49,8 @@ function normaliseEvent(evt) {
     try { fee = toMinor(evt.fee); } catch { errors.push(`invalid fee "${evt.fee}"`); }
   }
 
-  const paymentDate = String(evt.payment_date || evt.value_date || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) errors.push(`invalid payment_date "${evt.payment_date}"`);
+  const paymentDate = normaliseDate(evt.payment_date || evt.value_date || '');
+  if (!paymentDate) errors.push(`invalid payment_date "${evt.payment_date ?? evt.value_date ?? ''}"`);
 
   const vaNumber = evt.va_number ? String(evt.va_number).trim() : null;
   const payerName = evt.payer_name ? String(evt.payer_name).trim() : null;
@@ -182,8 +182,13 @@ function insertPayment(p, { source = 'webhook', userId = null } = {}) {
  * individually; one bad row does not abort the import.
  */
 function parseExportCsv(csvText) {
-  const rows = csvRowsAsObjects(csvText);
-  const results = { payments: [], errors: [] };
+  return parseExportRows(parseCsv(csvText));
+}
+
+/** Same as parseExportCsv but from already-split rows (e.g. an .xlsx sheet). */
+function parseExportRows(table) {
+  const rows = tableRowsAsObjects(table);
+  const results = { payments: [], errors: [], skipped: 0 };
   rows.forEach((row, i) => {
     const pick = (...keys) => {
       for (const k of keys) if (row[k]) return row[k];
@@ -191,23 +196,30 @@ function parseExportCsv(csvText) {
     };
     const evt = {
       payment_id: pick('payment_id', 'transaction_id', 'id'),
-      payment_date: pick('date', 'payment_date', 'value_date', 'credit_date'),
-      amount: pick('amount', 'credit_amount', 'received_amount'),
+      payment_date: pick('date', 'payment_date', 'value_date', 'credit_date', 'transaction_date'),
+      amount: cleanAmountText(pick('amount', 'credit_amount', 'received_amount', 'amount_received', 'gross_amount')),
       currency: pick('currency', 'ccy'),
       va_number: pick('virtual_account', 'va_number', 'account_number', 'virtual_account_number'),
       payer_name: pick('payer_name', 'sender_name', 'remitter_name', 'customer_name'),
       payer_reference: pick('reference', 'narration', 'remarks', 'description', 'payer_reference'),
-      settled_inr: pick('settled_inr', 'inr_credited', 'settled_amount_inr', 'credit_inr'),
+      settled_inr: cleanAmountText(pick('settled_inr', 'inr_credited', 'settled_amount_inr', 'credit_inr', 'inr_amount', 'net_inr')),
       fx_rate: pick('fx_rate', 'rate', 'exchange_rate'),
-      fee: pick('fee', 'charges', 'platform_fee'),
+      fee: cleanAmountText(pick('fee', 'charges', 'platform_fee', 'fees')),
       fira_ref: pick('fira', 'fira_ref', 'fira_number', 'fira_reference'),
     };
     if (!evt.amount && !evt.payer_name && !evt.va_number) return; // blank-ish row
+    // Transaction exports also list withdrawals/payouts and failed credits:
+    // not incoming payments, so skip them quietly instead of flagging errors.
+    const kind = `${pick('type', 'transaction_type', 'direction', 'txn_type')} ${pick('status', 'transaction_status', 'payment_status')}`;
+    if (evt.amount.startsWith('-') || /\b(debit|withdraw\w*|payout|transfer out|failed|rejected|cancell?ed|returned|reversed)\b/i.test(kind)) {
+      results.skipped += 1;
+      return;
+    } // blank-ish row
     const norm = normaliseEvent(evt);
     if (norm.ok) results.payments.push(norm.payment);
-    else results.errors.push({ row: i + 2, errors: norm.errors, raw: evt });
+    else results.errors.push({ row: row.__row || i + 2, errors: norm.errors, raw: evt });
   });
   return results;
 }
 
-module.exports = { PROVIDER, handleWebhook, normaliseEvent, insertPayment, parseExportCsv };
+module.exports = { PROVIDER, handleWebhook, normaliseEvent, insertPayment, parseExportCsv, parseExportRows };

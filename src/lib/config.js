@@ -155,6 +155,29 @@ const config = {
 
   ASSET_LINK_TTL_SECONDS: intEnv('ASSET_LINK_TTL_SECONDS', 86400),
 
+  // ── Client release automation (ClickUp) ──────────────────────────────────
+  // off    → unlocks never queue a release (pre-v2 behaviour)
+  // shadow → releases are composed and logged (and posted to the internal
+  //          CLICKUP_SHADOW_CHANNEL_ID if set) but never reach the client
+  // live   → the signed link is posted to the client's ClickUp destination
+  RELEASE_MODE: (process.env.RELEASE_MODE || 'shadow').trim().toLowerCase(),
+  RELEASE_LINK_TTL_HOURS: intEnv('RELEASE_LINK_TTL_HOURS', 168),       // 7 days
+  RELEASE_LINK_MAX_DOWNLOADS: intEnv('RELEASE_LINK_MAX_DOWNLOADS', 0),  // 0 = unlimited
+  RELEASE_MAX_ATTEMPTS: intEnv('RELEASE_MAX_ATTEMPTS', 8),
+  RELEASE_POLL_SECONDS: intEnv('RELEASE_POLL_SECONDS', 15),
+
+  CLICKUP_API_BASE: (process.env.CLICKUP_API_BASE || 'https://api.clickup.com').replace(/\/+$/, ''),
+  CLICKUP_API_TOKEN: (process.env.CLICKUP_API_TOKEN || '').trim(),
+  CLICKUP_WORKSPACE_ID: (process.env.CLICKUP_WORKSPACE_ID || '').trim(),
+  CLICKUP_SHADOW_CHANNEL_ID: (process.env.CLICKUP_SHADOW_CHANNEL_ID || '').trim(),
+  CLICKUP_FINANCE_CHANNEL_ID: (process.env.CLICKUP_FINANCE_CHANNEL_ID || '').trim(),
+  CLICKUP_TIMEOUT_MS: intEnv('CLICKUP_TIMEOUT_MS', 15000),
+
+  // ── Daily finance digest ─────────────────────────────────────────────────
+  DIGEST_ENABLED: ['1', 'true', 'yes'].includes(String(process.env.DIGEST_ENABLED || '').toLowerCase()),
+  DIGEST_TIME: (process.env.DIGEST_TIME || '09:30').trim(),         // HH:MM, DIGEST_TZ
+  DIGEST_TZ: (process.env.DIGEST_TZ || 'Asia/Kolkata').trim(),
+
   LOG_FILE: path.resolve(ROOT, process.env.LOG_FILE || 'logs/app.log'),
 
   LOGIN_RATE_LIMIT: intEnv('LOGIN_RATE_LIMIT', 10),
@@ -179,6 +202,21 @@ config.ASSET_ENCRYPTION_KEY = hexKey('ASSET_ENCRYPTION_KEY', 64, DEV_DEFAULTS.AS
   }
   config.BOOTSTRAP_ADMIN_PASSWORD = (pw && !isPlaceholder(pw)) ? pw : DEV_DEFAULTS.BOOTSTRAP_ADMIN_PASSWORD;
 }
+
+// ── Release automation validation ──────────────────────────────────────────
+if (!['off', 'shadow', 'live'].includes(config.RELEASE_MODE)) {
+  throw new Error(`config: RELEASE_MODE must be off, shadow or live (got "${config.RELEASE_MODE}")`);
+}
+if (config.CLICKUP_API_TOKEN && isPlaceholder(config.CLICKUP_API_TOKEN)) config.CLICKUP_API_TOKEN = '';
+if (config.RELEASE_MODE === 'live' && config.NODE_ENV === 'production'
+    && (!config.CLICKUP_API_TOKEN || !config.CLICKUP_WORKSPACE_ID)) {
+  throw new Error('config: RELEASE_MODE=live needs CLICKUP_API_TOKEN and CLICKUP_WORKSPACE_ID');
+}
+if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(config.DIGEST_TIME)) {
+  throw new Error(`config: DIGEST_TIME must be HH:MM (24h), got "${config.DIGEST_TIME}"`);
+}
+try { new Intl.DateTimeFormat('en-GB', { timeZone: config.DIGEST_TZ }); }
+catch { throw new Error(`config: DIGEST_TZ "${config.DIGEST_TZ}" is not a valid IANA time zone`); }
 
 // Ensure dirs exist
 for (const d of [path.dirname(config.DB_PATH), config.UPLOAD_DIR, config.ASSET_DIR,

@@ -24,6 +24,8 @@ payments *──1 virtual_accounts (nullable)   (normalised across providers)
 payments 1──* allocations *──1 invoices     (many-to-many: partials, grouped)
 payments 1──* match_candidates              (every suggestion, accepted or not)
 webhook_events                             (ingestion audit + idempotency)
+clients 1──1 release_settings              (ClickUp destination per client)
+invoices 1──* releases 1──* release_items *──1 deliverables / asset_links   (outbox)
 audit_log                                  (immutable who-did-what)
 users / sessions                           (staff + client portal logins)
 ```
@@ -126,6 +128,39 @@ without a deploy.
    clean file, records a `download_event`, and enforces expiry/revocation.
    Tokens: 1h from portal, 24h staff-issued; relock revokes all.
 
+## Client release outbox
+
+`deliverUnlock` / `manualUnlock` call `enqueueRelease` **inside the unlocking
+transaction**, so a release exists if and only if the unlock committed.
+`relock` cancels open releases in its own flow.
+
+```
+pending ──claim──► sending ──► sent | shadowed
+   ▲                  │
+   │                  ├─► failed ──(backoff 30s·2^n, ±20%, ≤6h)──► pending
+   │                  ├─► dead      (401/403/400, or attempts exhausted)
+   │                  ├─► blocked   (no destination / API not configured)
+   │                  └─► skipped | cancelled
+   └── human Retry (failed/dead/blocked) · saving destination unblocks
+```
+
+- **One open release per invoice** — partial unique index on
+  `releases(invoice_id) WHERE status IN (pending,sending,failed,blocked)`.
+  Further unlocks fold into it; the dispatcher reads the deliverables at send
+  time and excludes those already in a `sent` release (unless `resend`).
+- **Claiming** is an `UPDATE … WHERE status IN ('pending','failed')`, checked
+  by `changes = 1`. Rows stuck in `sending` for >10 min (crash mid-send) are
+  returned to `failed`. Delivery is at-least-once.
+- **Links** are minted per attempt (the previous attempt's are revoked) so
+  plaintext tokens exist only in memory and in the outgoing message; the stored
+  `message_preview` is redacted.
+- **ClickUp**: `POST /api/v3/workspaces/{wid}/chat/channels/location`
+  (find-or-create, cached in `release_settings.channel_id`) then
+  `…/channels/{cid}/messages` (`text/md`). 404 on a cached channel clears the
+  cache and retries; fallback destination is `POST /api/v2/task/{id}/comment`.
+- **Modes**: `shadow` decides destination `shadow_chat` (internal channel)
+  or `log_only` (no links minted, no API calls); `live` posts to the client.
+
 ## Webhook security
 
 - HMAC-SHA256 over `${timestamp}.${rawBody}` (constant-time compare)
@@ -140,12 +175,15 @@ without a deploy.
 
 ## Testing
 
-42 tests (node:test): money/util, auth (scrypt, TOTP, lockout), reconciliation
+104 tests (node:test): money/util, auth (scrypt, TOTP, lockout), reconciliation
 (15 scenarios incl. fuzzy traps, subset, overpay, cross-currency, idempotency),
 and HTTP integration (webhook security, CSRF, RBAC, the full
 upload→lock→pay→unlock→download flow, CSV imports for both providers, manual
 unlock + relock revocation). Integration tests boot a real server on a random
-port against a throwaway DB.
+port against a throwaway DB. v1.1 adds release outbox/dispatcher tests against
+a local fake ClickUp API (retries, dead-letter, 404 re-resolve, shadow,
+redaction), `.xlsx`/CSV import tests, digest tests, and
+`finance-v2.test.js`, which submits the real forms (multipart + CSRF) over HTTP.
 
 ## Known limitations
 
@@ -154,4 +192,7 @@ port against a throwaway DB.
   are designed for that move.
 - Non-video deliverables are not watermarked (preview = clean file); the
   pipeline is video-first by design.
-- No email notifications yet (review-queue digest is the obvious next step).
+- Client notifications go through ClickUp only (no email). The v3 Chat API is
+  marked experimental by ClickUp; the task-comment fallback uses stable v2.
+- Background jobs (release dispatcher, digest) run in the web process; fine for
+  the single-process deployment, revisit with the Postgres/queue move.

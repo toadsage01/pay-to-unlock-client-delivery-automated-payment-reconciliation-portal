@@ -254,16 +254,16 @@ async function createClient(req, res) {
 function importPage(req, res) {
   if (!can(req.user, 'payment.import')) return forbidden(req, res, 'payment.import');
   const body = `
-<h1>Import provider CSV</h1>
-<p class="muted">Export the payments/transactions CSV from the Skydo or Infinity dashboard and upload it here.
-Rows already imported (same payment id) are skipped automatically.</p>
+<h1>Import provider export</h1>
+<p class="muted">Download the payments/transactions export from the Skydo or Infinity dashboard and upload it here
+as-is — Excel (.xlsx) or CSV. Rows already imported (same payment id) are skipped automatically, as are
+withdrawals and failed credits.</p>
 <section class="card stack">
-  <form method="post" action="/payments/import" enctype="multipart/form-data" class="stack">
-    <input type="hidden" name="_csrf" value="${esc(req.session.csrf_token)}">
+  <form method="post" action="/payments/import?_csrf=${encodeURIComponent(req.session.csrf_token)}" enctype="multipart/form-data" class="stack">
     <label>Provider
       <select name="provider"><option value="skydo">Skydo</option><option value="infinity">Infinity</option></select>
     </label>
-    <label>CSV file <input type="file" name="file" accept=".csv,text/csv" required></label>
+    <label>Export file <input type="file" name="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label>
     <button class="btn btn-primary" type="submit">Import</button>
   </form>
 </section>`;
@@ -274,13 +274,25 @@ async function importCsv(req, res) {
   if (!can(req.user, 'payment.import')) return forbidden(req, res, 'payment.import');
   const { files, fields } = await parseMultipart(req, config.UPLOAD_DIR, 20 * 1024 * 1024);
   const f = files.file;
-  if (!f) return res.status(400).json({ error: 'csv file required' });
+  if (!f) return res.status(400).json({ error: 'export file required' });
   const providerName = fields.provider === 'infinity' ? 'infinity' : 'skydo';
   const provider = providerName === 'infinity' ? infinity : skydo;
   const fs = require('node:fs');
-  const csvText = fs.readFileSync(f.path, 'utf8');
+  const buf = fs.readFileSync(f.path);
   fs.unlink(f.path, () => {});
-  const parsed = provider.parseExportCsv(csvText);
+  const xlsx = require('../lib/xlsx');
+  let parsed;
+  try {
+    // Excel exports (Skydo's default) are read directly — no re-saving as CSV.
+    parsed = xlsx.isXlsx(buf)
+      ? provider.parseExportRows(xlsx.readFirstSheet(buf))
+      : provider.parseExportCsv(buf.toString('utf8'));
+  } catch (e) {
+    return res.status(400).html(page({ title: 'Import failed', user: withCsrf(req), activeNav: 'payments',
+      body: `<h1>Import failed</h1><section class="card stack"><p>${esc(e.message)}</p>
+        <p class="muted">Upload the payments export as downloaded (.xlsx or .csv). Older .xls files must be re-saved as .xlsx.</p>
+        <a class="btn" href="/payments/import">Try again</a></section>` }));
+  }
 
   const db = getDb();
   let imported = 0, duplicates = 0;
@@ -292,7 +304,8 @@ async function importCsv(req, res) {
   const summary = recon.runSweep();
   audit({ actorType: 'user', actorId: req.user.id, actorLabel: req.user.email,
           action: 'payment.import_csv', entityType: 'system', entityId: null,
-          after: { provider: providerName, imported, duplicates, errors: parsed.errors.length, recon: summary } });
+          after: { provider: providerName, imported, duplicates, skipped: parsed.skipped || 0,
+                   errors: parsed.errors.length, recon: summary } });
   const errList = parsed.errors.slice(0, 10).map((e) =>
     `<li>Row ${e.row}: ${esc(e.errors.join('; '))}</li>`).join('');
   const body = `
@@ -302,6 +315,7 @@ async function importCsv(req, res) {
     <dt>Provider</dt><dd>${esc(providerName)}</dd>
     <dt>Imported</dt><dd>${imported}</dd>
     <dt>Duplicates skipped</dt><dd>${duplicates}</dd>
+    <dt>Not incoming payments</dt><dd>${parsed.skipped || 0} <span class="muted small">(withdrawals, payouts, failed)</span></dd>
     <dt>Invalid rows</dt><dd>${parsed.errors.length}</dd>
   </dl>
   <p class="muted">Reconciliation sweep: ${summary.auto_applied} auto-applied, ${summary.review} sent to review, ${summary.unmatched} unmatched.</p>
@@ -353,7 +367,29 @@ async function createManual(req, res) {
   res.redirect(`/payments/${r.paymentId}`);
 }
 
+// ── Finance digest (manual trigger) ──────────────────────────────────────────
+
+async function postDigestNow(req, res) {
+  if (!can(req.user, 'digest.post')) return forbidden(req, res, 'digest.post');
+  const digest = require('../lib/digest');
+  try {
+    const r = await digest.post({ userId: req.user.id, actorLabel: req.user.email });
+    if (r.posted) return res.redirect('/dashboard?msg=digest_posted');
+    const body = `
+<h1>Finance digest</h1>
+<section class="card stack">
+  <pre class="preview">${esc(r.markdown)}</pre>
+  <a class="btn" href="/dashboard">Back to dashboard</a>
+</section>`;
+    return res.html(page({ title: 'Digest', user: withCsrf(req), body, activeNav: 'dashboard',
+      flash: { type: 'warn', msg: 'No finance channel configured (CLICKUP_FINANCE_CHANNEL_ID / ClickUp API) — showing the digest here instead.' } }));
+  } catch (e) {
+    return res.status(502).json({ error: `digest post failed: ${e.message}` });
+  }
+}
+
 module.exports = {
+  postDigestNow,
   createInvoice, newInvoicePage, uploadDeliverable, unlockDeliverable, getCleanLink,
   runRecon, acceptMatch, rejectMatch, createClient,
   importPage, importCsv, manualPage, createManual, parseMultipart,

@@ -41,6 +41,7 @@ function navHtml(user, active) {
     links.push(['/invoices', 'Invoices', 'invoices']);
     links.push(['/payments', 'Payments', 'payments']);
     links.push(['/review', 'Review queue', 'review']);
+    links.push(['/releases', 'Releases', 'releases']);
     links.push(['/clients', 'Clients', 'clients']);
     links.push(['/audit', 'Audit log', 'audit']);
   } else if (user.role === 'client') {

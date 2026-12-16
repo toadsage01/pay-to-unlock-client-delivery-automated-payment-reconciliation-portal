@@ -14,6 +14,10 @@ const authPages = require('./routes/auth-pages');
 const pages = require('./routes/pages');
 const actions = require('./routes/actions');
 const portal = require('./routes/portal');
+const clientRoutes = require('./routes/clients');
+const releaseRoutes = require('./routes/releases');
+const release = require('./lib/release');
+const scheduler = require('./lib/scheduler');
 
 // ── Bootstrap admin on first boot ────────────────────────────────────────────
 
@@ -80,9 +84,14 @@ router.get('/invoices', pages.requireStaff, pages.invoicesPage);
 router.get('/invoices/new', pages.requireStaff, actions.newInvoicePage);
 router.get('/invoices/:id', pages.requireStaff, pages.invoiceDetail);
 router.get('/payments', pages.requireStaff, pages.paymentsPage);
+// Literal paths must be registered before /payments/:id (first match wins).
+router.get('/payments/import', pages.requireStaff, actions.importPage);
+router.get('/payments/manual', pages.requireStaff, actions.manualPage);
 router.get('/payments/:id', pages.requireStaff, pages.paymentDetail);
 router.get('/review', pages.requireStaff, pages.reviewQueuePage);
 router.get('/clients', pages.requireStaff, pages.clientsPage);
+router.get('/clients/:id', pages.requireStaff, clientRoutes.clientDetail);
+router.get('/releases', pages.requireStaff, releaseRoutes.releasesPage);
 router.get('/audit', pages.requireStaff, pages.auditPage);
 
 // Staff actions
@@ -94,9 +103,15 @@ router.post('/recon/run', pages.requireStaff, actions.runRecon);
 router.post('/review/:id/accept', pages.requireStaff, actions.acceptMatch);
 router.post('/review/:id/reject', pages.requireStaff, actions.rejectMatch);
 router.post('/clients', pages.requireStaff, actions.createClient);
-router.get('/payments/import', pages.requireStaff, actions.importPage);
+router.post('/clients/:id/vas', pages.requireStaff, clientRoutes.addVa);
+router.post('/clients/:id/vas/:vaId/status', pages.requireStaff, clientRoutes.vaStatus);
+router.post('/clients/:id/release-settings', pages.requireStaff, clientRoutes.saveReleaseSettings);
+router.post('/clients/:id/release-settings/verify', pages.requireStaff, clientRoutes.verifyReleaseSettings);
+router.post('/releases/:id/retry', pages.requireStaff, releaseRoutes.retryAction);
+router.post('/invoices/:id/release', pages.requireStaff, releaseRoutes.resendAction);
+router.get('/deliverables/:id/preview', pages.requireStaff, pages.streamStaffPreview);
+router.post('/digest/post', pages.requireStaff, actions.postDigestNow);
 router.post('/payments/import', pages.requireStaff, actions.importCsv);
-router.get('/payments/manual', pages.requireStaff, actions.manualPage);
 router.post('/payments/manual', pages.requireStaff, actions.createManual);
 
 // Client portal
@@ -138,6 +153,10 @@ bootstrapAdmin();
 const server = createServer({ router });
 server.listen(config.PORT, () => {
   log.info('portal listening', { port: config.PORT, env: config.NODE_ENV });
+  // Background jobs (no-ops under NODE_ENV=test; tests drive them directly).
+  release.startWorker();
+  scheduler.start();
 });
+server.on('close', () => { release.stopWorker(); scheduler.stop(); });
 
 module.exports = { server, router };

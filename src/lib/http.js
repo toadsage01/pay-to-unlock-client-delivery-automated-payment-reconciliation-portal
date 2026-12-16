@@ -185,7 +185,11 @@ function csrfOk(req) {
   // Webhook endpoints authenticate via HMAC, not cookies → exempt
   if (req.pathname.startsWith('/webhooks/')) return true;
   if (!req.session) return true; // unauthenticated (login) handled by route
-  const token = (req.body && req.body._csrf) || req.headers['x-csrf-token'];
+  // Multipart bodies are streamed to disk by the route (uploads can be GBs),
+  // so the token can't come from the body: forms carry it in the action URL
+  // (?_csrf=…) instead. The query is never logged (only pathname is).
+  const token = (req.body && req.body._csrf) || req.headers['x-csrf-token']
+    || (req.multipart ? req.query._csrf : undefined);
   if (!token || typeof token !== 'string') return false;
   const a = Buffer.from(token), b = Buffer.from(req.session.csrf_token);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -217,7 +221,13 @@ function createServer({ router, onError = null }) {
       req.params = matched.params;
 
       // parse body for non-GET
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const isMultipart = /^multipart\/form-data/i.test(req.headers['content-type'] || '');
+      if (isMultipart) {
+        // Leave the stream unread: the route handler parses it (parseMultipart)
+        // with its own size limit, after CSRF has been checked below.
+        req.multipart = true;
+        req.body = {};
+      } else if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
         const raw = await readBody(incoming);
         req.rawBody = raw;
         const ct = (req.headers['content-type'] || '').split(';')[0].trim();

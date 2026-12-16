@@ -1,6 +1,6 @@
 {
   "name": "pay-to-unlock-client-delivery-automated-payment-reconciliation-portal",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Enterprise pay-to-unlock client delivery portal with automated payment reconciliation for cross-border collections (Skydo / Infinity / manual import).",
   "private": true,
   "license": "UNLICENSED",
@@ -16,7 +16,8 @@
     "simulate:payment": "node scripts/simulate-payment.js",
     "test": "node --test --test-concurrency=1 \"test/unit/*.test.js\" \"test/integration/*.test.js\"",
     "test:unit": "node --test --test-concurrency=1 \"test/unit/*.test.js\"",
-    "test:integration": "node --test --test-concurrency=1 \"test/integration/*.test.js\""
+    "test:integration": "node --test --test-concurrency=1 \"test/integration/*.test.js\"",
+    "digest": "node scripts/digest.js"
   },
   "dependencies": {}
 }

@@ -110,10 +110,23 @@ curl -s http://127.0.0.1:3000/healthz   # {"ok":true}
 
 ## Ingestion wiring
 
-### CSV import (works today, no provider support needed)
+### Export import (.xlsx / .csv — works today, no provider support needed)
 
-Skydo dashboard → export transactions CSV → Portal → Payments → Import CSV.
-Same for Infinity. Re-importing the same file is safe (duplicates skipped).
+Skydo dashboard → download the payment report (Excel is fine) → Portal →
+Payments → Import export. Same for Infinity (transactions export). Re-importing
+the same file is safe (duplicates skipped).
+
+### ClickUp release automation (v1.1)
+
+1. Create a dedicated ClickUp user for the portal (e.g. "Praper Delivery Bot"),
+   generate its personal token (Settings → Apps → API token, `pk_…`).
+2. Invite that user to each client channel it should post in.
+3. Env: `CLICKUP_API_TOKEN`, `CLICKUP_WORKSPACE_ID`, optional
+   `CLICKUP_SHADOW_CHANNEL_ID` / `CLICKUP_FINANCE_CHANNEL_ID`, keep
+   `RELEASE_MODE=shadow` for the first run. Outbound HTTPS to
+   `api.clickup.com` must be allowed from the server.
+4. In production, `RELEASE_MODE=live` refuses to boot without the token and
+   workspace id.
 
 Recommended rhythm: end of each business day (IST) + on-demand. The import
 screen shows auto-applied vs review counts immediately.
@@ -173,6 +186,11 @@ sudo systemctl start portal
 
 Schema migrations are additive and run automatically on boot
 (`SCHEMA_VERSION` in the `meta` table). **Always take a DB backup first.**
+
+Upgrading to 1.1 (schema v3): new tables only; existing data untouched.
+`RELEASE_MODE` defaults to `shadow`, so nothing is sent to clients until you
+switch it to `live`. Invoices already unlocked before the upgrade get no
+automatic release; use **Send links to client** on the invoice if needed.
 
 ## Backups
 
